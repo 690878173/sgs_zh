@@ -34,9 +34,10 @@ export class Timers {
   }
 }
 
-export async function createHarness({ original = false, realTimers = false } = {}) {
+export async function createHarness({ original = false, realTimers = false, savedLibrary } = {}) {
   const timers = new Timers();
   const storage = new Map();
+  if (savedLibrary) storage.set('sgs-synthesize:library:v1', savedLibrary);
   const elements = new Map();
   const localStorage = {
     get length() { return storage.size; },
@@ -82,7 +83,9 @@ export async function createHarness({ original = false, realTimers = false } = {
     soundSearchState, scheduleSoundSearch, bindSoundSearchGuard, bindSoundScope,
     pumpSearchQueue, requestSoundSearch, searchSoundAsync, makeSearchToken,
     bindSoundResults, sendViaGame, tryPhraseCall,
-    deliverPhrase, probeSendChannel, playPhraseAudio })`);
+    deliverPhrase, probeSendChannel, playPhraseAudio,
+    library, recordPhraseSent, historyEntries, rememberGeneral, togglePinnedGeneral,
+    clearLibraryRecords, saveLibrary, ensureGeneralDirectory, soundSearchKey })`);
   return { api, context, run, storage, timers, elements, document };
 }
 

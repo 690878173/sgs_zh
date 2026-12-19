@@ -217,6 +217,7 @@ function bindLimitInput(scope) {
     saveSettings();
     if (syncAll) syncLimitInputs();
     refreshSoundContainers();
+    refreshWorkspaceRecords();
   };
   input.addEventListener('input', () => {
     clearTimeout(timer);
@@ -247,7 +248,7 @@ function runSoundSearch(input, results, kind, options) {
   const state = soundSearchState(input);
   state.lastAt = Date.now();
   const limit = getResultLimit(kind);
-  if (!(options && options.autoSend) && results.__sgsSynRendered === input.value && results.__sgsSynRenderedLimit === limit) return;
+  if (!(options && options.autoSend) && soundResultsAreCurrent(results, input.value, limit)) return;
   renderSoundResults(results, input.value, limit, options);
 }
 
@@ -301,7 +302,7 @@ function bindSoundScope(scope, prefix, isPanel) {
     if (event.key !== 'Enter') return;
     if (event.isComposing || event.keyCode === 229 || soundSearchState(input).composing) return;
     event.preventDefault();
-    if (results.__sgsSynRendered !== input.value || results.__sgsSynRenderedLimit !== getResultLimit('panel')) {
+    if (!soundResultsAreCurrent(results, input.value, getResultLimit('panel'))) {
       runSoundSearch(input, results, 'panel', { autoSend: true });
       return;
     }
@@ -309,7 +310,7 @@ function bindSoundScope(scope, prefix, isPanel) {
     if (first) first.click();
   });
   if (open) {
-    open.addEventListener('click', () => openSoundModal(input.value || ''));
+    open.addEventListener('click', () => openSoundModal(input.value || '', results));
   }
 }
 
@@ -355,10 +356,7 @@ function activateSynTab(panel) {
     const top = tab.offsetTop + (tab.offsetHeight - glider.offsetHeight) / 2;
     glider.style.transform = `translate3d(0px, ${Math.max(0, Math.round(top))}px, 0px)`;
   }
-  const main = pane.querySelector('.jnd-pane-main');
-  if (main) main.scrollTop = 0;
-  const results = pane.querySelector('#sgs-syn-panel-results');
-  if (results) renderSoundResults(results, '', getResultLimit('panel'));
+  openWorkspace(pane);
 }
 
 function ensurePanelNodes(panel) {
@@ -392,9 +390,7 @@ function ensurePanelNodes(panel) {
           <h3><span class="jnd-h-ic"><svg viewBox="1.1 1.1 21.8 21.8"><path d="M12 3.5c.9 4.6 2.9 6.6 7.5 7.5-4.6.9-6.6 2.9-7.5 7.5-.9-4.6-2.9-6.6-7.5-7.5 4.6-.9 6.6-2.9 7.5-7.5z"></path><path d="M18.5 16.5v4M16.5 18.5h4"></path></svg></span><span>综合插件</span></h3>
           <span class="sgs-syn-by">by ${AUTHOR} · v${VERSION}</span>
         </div>
-        ${soundBlockHtml('panel')}
-        ${controlsHtml()}
-        <div class="sgs-syn-hint" id="sgs-syn-panel-status" style="margin-top:10px"></div>
+        ${workspaceHtml('panel')}
       </div>
     `;
     content.appendChild(pane);
@@ -402,11 +398,7 @@ function ensurePanelNodes(panel) {
 
   panelUi.tab = tab;
   panelUi.pane = pane;
-  bindControlsScope(pane);
-  bindSoundScope(pane, 'panel', true);
-  sound.statusEls = sound.statusEls.filter(el => el && el.isConnected);
-  const panelStatus = pane.querySelector('#sgs-syn-panel-status');
-  if (panelStatus && !sound.statusEls.includes(panelStatus)) sound.statusEls.push(panelStatus);
+  bindWorkspace(pane, 'panel');
   updateSoundStatus();
   syncChannelStatus();
   positionIntegratedTab(panel);
@@ -437,6 +429,7 @@ function removePanelNodes() {
   const tab = document.getElementById(TAB_ID);
   if (tab) tab.remove();
   const pane = document.getElementById(PANE_ID);
+  if (pane) rememberWorkspaceScroll(pane.querySelector('.sgs-syn-workspace'));
   if (pane) pane.remove();
   panelUi.tab = null;
   panelUi.pane = null;
@@ -477,6 +470,7 @@ function removeFallbackBall() {
   const ball = document.getElementById(BALL_ID);
   if (ball) ball.remove();
   const modal = document.getElementById(FLOAT_ID);
+  if (modal) rememberWorkspaceScroll(modal.querySelector('.sgs-syn-workspace'));
   if (modal) modal.remove();
 }
 
@@ -586,6 +580,7 @@ function removeWhiteDotAndPanel() {
   const dot = document.getElementById(WHITE_DOT_ID);
   if (dot) dot.remove();
   const panel = document.getElementById(STANDALONE_ID);
+  if (panel) rememberWorkspaceScroll(panel.querySelector('.sgs-syn-workspace'));
   if (panel) panel.remove();
   uiState.standaloneOpen = false;
 }
@@ -601,21 +596,12 @@ function ensureStandalonePanel() {
       <button type="button" class="sgs-syn-standalone-close" data-sgs-syn-standalone-close="1" aria-label="关闭">×</button>
     </div>
     <div class="sgs-syn-standalone-body">
-      ${soundBlockHtml('standalone')}
-      ${controlsHtml()}
-      <div class="sgs-syn-hint" id="sgs-syn-standalone-status" style="margin-top:10px"></div>
+      ${workspaceHtml('standalone')}
     </div>
   `;
   document.body.appendChild(panel);
   makeWindowDraggable(panel, panel.querySelector('.sgs-syn-standalone-head'), 'panelPos', null, false);
-  bindControlsScope(panel);
-  bindSoundScope(panel, 'standalone', false);
-  const status = panel.querySelector('#sgs-syn-standalone-status');
-  if (status) {
-    sound.statusEls = sound.statusEls.filter(el => el && el.isConnected);
-    if (!sound.statusEls.includes(status)) sound.statusEls.push(status);
-    updateSoundStatus();
-  }
+  bindWorkspace(panel, 'standalone');
   syncChannelStatus();
   panel.addEventListener('click', event => {
     const target = event.target && event.target.closest ? event.target : null;
@@ -634,8 +620,7 @@ function toggleStandalone(force) {
   if (dot) dot.classList.toggle('is-open', open);
   if (open) {
     applyStoredPosition(panel, settings.panelPos, 42, window.innerHeight - 148);
-    const results = panel.querySelector('#sgs-syn-standalone-results');
-    if (results) renderSoundResults(results, results.__sgsSynQuery || '', getResultLimit('panel'));
+    openWorkspace(panel);
   }
 }
 
@@ -666,22 +651,14 @@ function ensureFloatModal() {
         <span class="sgs-syn-modal-sub">by ${AUTHOR}</span>
         <button type="button" class="sgs-syn-modal-close" data-sgs-syn-float-close="1" aria-label="关闭">×</button>
       </div>
-      <div class="sgs-syn-modal-body" style="overflow:auto">
-        ${soundBlockHtml('float')}
-        ${controlsHtml()}
-        <div class="sgs-syn-hint" id="sgs-syn-float-status" style="margin-top:10px"></div>
+      <div class="sgs-syn-modal-body">
+        ${workspaceHtml('float')}
       </div>
       <div class="sgs-syn-modal-foot">锦囊袋面板出现后会自动切换为侧栏「综合」页。</div>
     </div>
   `;
   document.body.appendChild(modal);
-  bindControlsScope(modal);
-  bindSoundScope(modal, 'float', false);
-  const status = modal.querySelector('#sgs-syn-float-status');
-  if (status) {
-    sound.statusEls.push(status);
-    updateSoundStatus();
-  }
+  bindWorkspace(modal, 'float');
   syncChannelStatus();
   modal.addEventListener('click', event => {
     const target = event.target;
@@ -697,8 +674,10 @@ function openFloatPanel() {
   const modal = document.getElementById(FLOAT_ID);
   if (!modal) return;
   modal.classList.add('is-open');
-  const results = modal.querySelector('#sgs-syn-float-results');
-  if (results) renderSoundResults(results, results.__sgsSynQuery || '', getResultLimit('panel'));
+  if (!openWorkspace(modal)) {
+    const results = modal.querySelector('#sgs-syn-float-results');
+    if (results) renderSoundResults(results, results.__sgsSynQuery || '', getResultLimit('panel'));
+  }
 }
 
 function syncToggleUi() {

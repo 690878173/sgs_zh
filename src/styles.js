@@ -330,6 +330,7 @@ function installGlobalCss() {
       opacity: 0; pointer-events: none; transition: opacity .16s ease, transform .16s ease;
     }
     #${TOAST_ID}.is-show { opacity: 1; transform: translate(-50%, 0); }
+    ${workspaceCss()}
   `;
   host.appendChild(css);
   return true;

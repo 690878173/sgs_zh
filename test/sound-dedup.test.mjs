@@ -136,7 +136,7 @@ test('rendered totals, displayed row limits and clicks use the deduplicated resu
   const phrase = { getAttribute: () => '200_0', closest: () => phrase };
   const playButton = { closest: () => phrase };
   const click = playing => events.get('click')({
-    target: { closest: selector => selector === '.sgs-syn-play' ? (playing ? playButton : null) : phrase },
+    target: { closest: selector => selector === '.sgs-syn-play' ? (playing ? playButton : null) : selector === '.sgs-syn-phrase' ? phrase : null },
     preventDefault() {}, stopPropagation() {},
   });
   click(false);

@@ -269,6 +269,7 @@ async function buildSoundIndex(cat) {
           key,
           text: phrase,
           general,
+          generals: resolvedGids.map(id => ({ id: Number(id), name: nameOf(id) })).filter(g => g.id && g.name),
           generalId,
           skinId: Number(skinId),
           skin,
@@ -355,7 +356,7 @@ function buildRuntimeIndex() {
   return rows;
 }
 
-const SOUND_ROWS_CACHE_KEY = 'soundRows:v2';
+const SOUND_ROWS_CACHE_KEY = 'soundRows:v3';
 
 async function readSoundRowsCache(catalogKey) {
   try {
@@ -469,6 +470,11 @@ function ensureSoundIndex() {
 function refreshSoundContainers() {
   if (!sound.loaded) return;
   for (const el of document.querySelectorAll('.sgs-syn-results')) {
+    if (el.__sgsSynHistory) {
+      const root = el.closest('.sgs-syn-workspace');
+      if (root) renderHistoryPage(root);
+      continue;
+    }
     if (el.__sgsSynQuery == null) continue;
     const kind = el.__sgsSynLimitKind || 'panel';
     renderSoundResults(el, el.__sgsSynQuery, getResultLimit(kind), { autoSend: el.__sgsSynAutoSend });

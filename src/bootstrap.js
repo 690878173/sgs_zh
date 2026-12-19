@@ -72,6 +72,7 @@ watchLongTasks();
 window.addEventListener('keydown', handleHotkeyKeydown, true);
 window.addEventListener('keyup', handleShotKeyup, true);
 window.addEventListener('keypress', handleShotKeyup, true);
+window.addEventListener('pagehide', () => saveLibrary());
 setInterval(() => {
   installGlobalCss();
   if (!document.body) return;

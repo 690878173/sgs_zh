@@ -1,4 +1,5 @@
 node_modules/
 *.log
+artifacts/
 新建 文本文档.txt
 锦囊袋.txt

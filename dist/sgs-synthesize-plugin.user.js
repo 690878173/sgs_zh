@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         三国杀·体验优化综合插件
 // @namespace    https://github.com/user7050030/sgs-synthesize-plugin
-// @version      1.3.3
-// @description  设置展示搜索、立即去红点/新标、锦囊袋圆点入口、屏蔽对手发言/皮肤特效/武将台词、/sound 台词搜索、内置语音试听与发送、快捷键连拍截图（叠音音效，预设：无 / 保存音 / 提示音 / 截图音 / 快门音）。
+// @version      1.4.0
+// @description  四页综合面板：台词库、按发送次数排序的常用台词、最近与固定武将、设置；支持台词去重、语音试听与发送、聊天特效屏蔽及快捷键截图。
 // @author       Tihaon7050030
 // @homepageURL  https://github.com/690878173/sgs_zh
 // @updateURL    https://raw.githubusercontent.com/690878173/sgs_zh/main/dist/sgs-synthesize-plugin.meta.js
@@ -29,7 +29,7 @@ if (window.__SGS_SYNTHESIZE__) return;
 window.__SGS_SYNTHESIZE__ = true;
 
 // Source: src/core.js
-const VERSION = '1.3.3';
+const VERSION = '1.4.0';
 const AUTHOR = 'Tihaon7050030';
 const STORE_KEY = 'sgs-synthesize:settings:v2';
 const CSS_ID = 'sgs-syn-css';
@@ -549,6 +549,7 @@ function installGlobalCss() {
       opacity: 0; pointer-events: none; transition: opacity .16s ease, transform .16s ease;
     }
     #${TOAST_ID}.is-show { opacity: 1; transform: translate(-50%, 0); }
+    ${workspaceCss()}
   `;
   host.appendChild(css);
   return true;
@@ -1897,6 +1898,7 @@ async function buildSoundIndex(cat) {
           key,
           text: phrase,
           general,
+          generals: resolvedGids.map(id => ({ id: Number(id), name: nameOf(id) })).filter(g => g.id && g.name),
           generalId,
           skinId: Number(skinId),
           skin,
@@ -1983,7 +1985,7 @@ function buildRuntimeIndex() {
   return rows;
 }
 
-const SOUND_ROWS_CACHE_KEY = 'soundRows:v2';
+const SOUND_ROWS_CACHE_KEY = 'soundRows:v3';
 
 async function readSoundRowsCache(catalogKey) {
   try {
@@ -2097,6 +2099,11 @@ function ensureSoundIndex() {
 function refreshSoundContainers() {
   if (!sound.loaded) return;
   for (const el of document.querySelectorAll('.sgs-syn-results')) {
+    if (el.__sgsSynHistory) {
+      const root = el.closest('.sgs-syn-workspace');
+      if (root) renderHistoryPage(root);
+      continue;
+    }
     if (el.__sgsSynQuery == null) continue;
     const kind = el.__sgsSynLimitKind || 'panel';
     renderSoundResults(el, el.__sgsSynQuery, getResultLimit(kind), { autoSend: el.__sgsSynAutoSend });
@@ -2115,6 +2122,158 @@ function updateSoundStatus() {
     if (el) el.textContent = text;
   }
 }
+
+// Source: src/sound-library.js
+const LIBRARY_KEY = 'sgs-synthesize:library:v1';
+const LIBRARY_PAGES = ['catalog', 'history', 'generals', 'settings'];
+const library = {
+  phrases: new Map(), recent: [], pinned: [],
+  view: { page: 'catalog', query: '', generalId: 0, skinId: 0, historyQuery: '',
+    historySort: 'count', generalQuery: '', scroll: {} },
+  directory: new Map(), directoryRows: null, directoryPromise: null,
+  saveTimer: 0, storageWarning: false,
+};
+
+function phraseSnapshot(row) {
+  const result = {};
+  for (const key of ['key', 'text', 'general', 'skin', 'skill', 'tag', 'sound', 'voiceUrl', 'source']) {
+    result[key] = String(row[key] || '').slice(0, key === 'text' ? 5000 : 1000);
+  }
+  for (const key of ['generalId', 'skinId', 'skillId']) result[key] = Number(row[key]) || 0;
+  result.generals = rowGenerals(row);
+  return result;
+}
+
+function rowGenerals(row) {
+  if (Array.isArray(row.generals)) return row.generals
+    .filter(g => Number(g.id) > 0 && g.name).map(g => ({ id: Number(g.id), name: String(g.name) }));
+  return Number(row.generalId) > 0 && row.general
+    ? [{ id: Number(row.generalId), name: String(row.general).split('、')[0] }] : [];
+}
+
+function readLibrary() {
+  try {
+    const data = JSON.parse(localStorage.getItem(LIBRARY_KEY) || '{}');
+    for (const entry of (Array.isArray(data.phrases) ? data.phrases : []).slice(0, 1000)) {
+      if (!entry || !entry.row || !entry.row.key || !entry.row.text || !Number.isFinite(entry.count) || entry.count <= 0) continue;
+      const row = phraseSnapshot(entry.row);
+      library.phrases.set(soundTextKey(row.text), { row, count: Math.floor(entry.count), lastSentAt: Number(entry.lastSentAt) || 0 });
+    }
+    const cleanGenerals = items => {
+      const seen = new Set();
+      return (Array.isArray(items) ? items : []).filter(g => {
+        if (!g || !(Number(g.id) > 0) || !g.name || seen.has(Number(g.id))) return false;
+        seen.add(Number(g.id));
+        return true;
+      }).map(g => ({ id: Number(g.id), name: String(g.name).slice(0, 80), lastViewedAt: Number(g.lastViewedAt) || 0 }));
+    };
+    library.recent = cleanGenerals(data.recent).slice(0, 20);
+    library.pinned = cleanGenerals(data.pinned).slice(0, 100);
+    const view = data.view || {};
+    if (LIBRARY_PAGES.includes(view.page)) library.view.page = view.page;
+    for (const key of ['query', 'historyQuery', 'generalQuery']) library.view[key] = String(view[key] || '').slice(0, 500);
+    for (const key of ['generalId', 'skinId']) library.view[key] = Math.max(0, Number(view[key]) || 0);
+    library.view.historySort = view.historySort === 'recent' ? 'recent' : 'count';
+    for (const page of LIBRARY_PAGES) library.view.scroll[page] = Math.max(0, Number(view.scroll && view.scroll[page]) || 0);
+  } catch (_) {}
+}
+
+function saveLibrary(immediate = true) {
+  clearTimeout(library.saveTimer);
+  const write = () => {
+    library.saveTimer = 0;
+    try {
+      localStorage.setItem(LIBRARY_KEY, JSON.stringify({ version: 1,
+        phrases: [...library.phrases.values()], recent: library.recent, pinned: library.pinned, view: library.view }));
+    } catch (_) {
+      if (!library.storageWarning) toast('记录暂时无法保存到浏览器，本次打开期间仍可使用');
+      library.storageWarning = true;
+    }
+  };
+  if (immediate) write();
+  else library.saveTimer = setTimeout(write, 180);
+}
+
+function recordPhraseSent(row) {
+  if (!row || !row.key) return;
+  const key = soundTextKey(row.text);
+  if (!key) return;
+  const previous = library.phrases.get(key);
+  library.phrases.set(key, { row: phraseSnapshot(row), count: (previous ? previous.count : 0) + 1, lastSentAt: Date.now() });
+  if (library.phrases.size > 1000) {
+    const oldest = [...library.phrases].sort((a, b) => a[1].lastSentAt - b[1].lastSentAt)[0];
+    library.phrases.delete(oldest[0]);
+  }
+  saveLibrary();
+  refreshWorkspaceRecords();
+}
+
+function historyEntries(query = '', sort = 'count') {
+  const parts = String(query).trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return [...library.phrases.values()].filter(entry => {
+    const row = entry.row;
+    const hay = `${row.text} ${row.general} ${row.skin} ${row.skill}`.toLowerCase();
+    return parts.every(part => hay.includes(part));
+  }).sort((a, b) => (sort === 'count' ? b.count - a.count : 0) || b.lastSentAt - a.lastSentAt);
+}
+
+function rememberGeneral(general) {
+  if (!general || !(Number(general.id) > 0)) return;
+  const entry = { id: Number(general.id), name: String(general.name), lastViewedAt: Date.now() };
+  library.recent = [entry, ...library.recent.filter(g => g.id !== entry.id)].slice(0, 20);
+  saveLibrary();
+}
+
+function togglePinnedGeneral(general) {
+  if (!general || !(Number(general.id) > 0)) return;
+  const id = Number(general.id);
+  if (library.pinned.some(g => g.id === id)) library.pinned = library.pinned.filter(g => g.id !== id);
+  else if (library.pinned.length < 100) library.pinned.push({ id, name: String(general.name) });
+  else toast('最多固定 100 个武将，请先取消部分固定');
+  saveLibrary();
+}
+
+function clearLibraryRecords(kind) {
+  const messages = { history: '清空所有台词发送记录和次数？台词目录和武将记录会保留。',
+    recent: '清空最近浏览的武将？已固定的武将会保留。' };
+  if (!messages[kind] || !window.confirm(messages[kind])) return false;
+  if (kind === 'history') library.phrases.clear();
+  else library.recent = [];
+  saveLibrary();
+  refreshWorkspaceRecords();
+  return true;
+}
+
+function ensureGeneralDirectory() {
+  const rows = sound.rows;
+  if (library.directoryRows === rows) return Promise.resolve(library.directory);
+  if (library.directoryPromise && library.directoryPromise.rows === rows) return library.directoryPromise;
+  const promise = (async () => {
+    const directory = new Map();
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      for (const general of rowGenerals(row)) {
+        let entry = directory.get(general.id);
+        if (!entry) {
+          entry = { ...general, skinId: row.skinId, skins: new Map() };
+          directory.set(general.id, entry);
+        }
+        if (Number(row.skinId) > 0) entry.skins.set(Number(row.skinId), row.skin || `皮肤 ${row.skinId}`);
+      }
+      if (i && i % 2000 === 0) await yieldToMain();
+    }
+    if (sound.rows === rows) {
+      library.directory = directory;
+      library.directoryRows = rows;
+    }
+    return directory;
+  })();
+  promise.rows = rows;
+  library.directoryPromise = promise;
+  return promise;
+}
+
+readLibrary();
 
 // Source: src/sound-search.js
 const SEARCH_CHUNK = 4000;
@@ -2142,13 +2301,33 @@ function soundTextKey(text) {
   return String(text || '').trim().replace(/\s+/g, ' ');
 }
 
+function soundSearchKey(query, generalId = 0, skinId = 0) {
+  const raw = String(query || '').trim().toLowerCase();
+  return generalId || skinId ? JSON.stringify([raw, Number(generalId) || 0, Number(skinId) || 0]) : raw;
+}
+
+function soundResultsAreCurrent(container, query, limit) {
+  return container.__sgsSynRendered === query && container.__sgsSynRenderedLimit === limit &&
+    (container.__sgsSynRenderedFilter ?? soundSearchKey(query)) === soundSearchKey(query, container.__sgsSynGeneralId, container.__sgsSynSkinId);
+}
+
+function restoreResultScroll(container) {
+  const workspace = container.closest && container.closest('.sgs-syn-workspace');
+  const section = container.closest && container.closest('[data-sgs-section]');
+  if (workspace && section && section.dataset.sgsSection === workspace.dataset.page && workspace.__sgsRestoreScroll != null) {
+    workspace.querySelector('.sgs-syn-workspace-scroll').scrollTop = workspace.__sgsRestoreScroll;
+    workspace.__sgsRestoreScroll = null;
+  }
+}
+
 async function searchSoundAsync(job) {
   const query = job.query;
   const limit = job.limit;
   const token = job.token;
   const raw = String(query || '').trim().toLowerCase();
   const parts = raw.match(/[\u4e00-\u9fff]+|[a-z0-9]+/g) || [];
-  const cached = sound.searchCache.get(raw);
+  const cacheKey = soundSearchKey(raw, job.generalId, job.skinId);
+  const cached = sound.searchCache.get(cacheKey);
   if (cached) {
     return { list: cached.rows.slice(0, limit), total: cached.total };
   }
@@ -2161,6 +2340,8 @@ async function searchSoundAsync(job) {
     for (let i = index; i < end; i++) {
       const row = rows[i];
       if (!row.general) continue;
+      if (job.generalId && !rowGenerals(row).some(g => g.id === job.generalId)) continue;
+      if (job.skinId && Number(row.skinId) !== job.skinId) continue;
       let score = 0;
       if (parts.length) {
         if (!row.hay) prepareSoundRow(row);
@@ -2206,7 +2387,7 @@ async function searchSoundAsync(job) {
     return 0;
   });
   const top = scored.slice(0, Math.min(200, scored.length)).map(item => item.row);
-  sound.searchCache.set(raw, { rows: top, total: scored.length });
+  sound.searchCache.set(cacheKey, { rows: top, total: scored.length });
   if (sound.searchCache.size > 12) {
     const oldest = sound.searchCache.keys().next().value;
     sound.searchCache.delete(oldest);
@@ -2218,27 +2399,33 @@ function paintSoundResults(container, query, limit, result) {
   container.__sgsSynRendered = query;
   container.__sgsSynRenderedLimit = limit;
   container.__sgsSynTotal = result.total;
+  container.__sgsSynRenderedFilter = soundSearchKey(query, container.__sgsSynGeneralId, container.__sgsSynSkinId);
+  container.__sgsSynRows = new Map(result.list.map(row => [row.key, row]));
   const totalEl = container.parentElement && container.parentElement.querySelector('[data-sgs-syn-limit-total]');
   if (totalEl) totalEl.textContent = String(result.total);
   if (!result.list.length) {
     container.innerHTML = '<div class="sgs-syn-empty">没有匹配的台词，换个武将名或台词关键词试试。</div>';
     container.__sgsSynAutoSend = false;
+    restoreResultScroll(container);
     return;
   }
   const paintStart = performance.now();
   const html = result.list.map(row => {
-    const general = row.general ? `<b>${escapeHtml(row.general)}</b>` : '';
+    const general = row.general ? `<b>${rowGenerals(row).length ? rowGenerals(row).map(g => `<button type="button" class="sgs-syn-general-link" data-sgs-open-general="${g.id}">${escapeHtml(g.name)}</button>`).join('、') : escapeHtml(row.general)}</b>` : '';
     const skin = row.skin ? `<i>${escapeHtml(row.skin)}</i>` : '';
     const skill = row.skill ? `<em>[${escapeHtml(row.skill)}]</em>` : '';
+    const entry = library.phrases.get(soundTextKey(row.text));
+    const usage = `<span class="sgs-syn-usage" data-sgs-use-count="${escapeHtml(soundTextKey(row.text))}">${entry ? `已发 ${entry.count} 次` : ''}</span>`;
     const heads = generalHeadUrls(row.generalId, row.skinId);
     const avatar = heads.length
       ? `<img class="sgs-syn-phrase-avatar" src="${escapeHtml(heads[0])}" alt="" loading="lazy" data-sgs-syn-head="${row.generalId || 0}" data-sgs-syn-head-index="0" data-sgs-syn-head-urls="${escapeHtml(JSON.stringify(heads))}">`
       : '';
     return `<div class="sgs-syn-phrase" data-sgs-syn-key="${escapeHtml(row.key)}" role="button" tabindex="0" title="点击发送这句台词，右侧 ▶ 试听">` +
       `<span class="sgs-syn-phrase-main"><span class="sgs-syn-phrase-text">${escapeHtml(row.text)}</span>` +
-      `<span class="sgs-syn-phrase-meta">${general}${skin}${skill}</span></span>` +
+      `<span class="sgs-syn-phrase-meta">${general}${skin}${skill}${usage}</span></span>` +
       avatar +
       '<button type="button" class="sgs-syn-play" data-sgs-syn-play="1" title="试听这句台词的语音" aria-label="试听">▶</button>' +
+      (container.__sgsSynHistory ? `<button type="button" class="sgs-syn-history-remove" data-sgs-history-remove="${escapeHtml(row.key)}" aria-label="删除此条发送记录">删除</button>` : '') +
       '</div>';
   }).join('');
   container.innerHTML = html;
@@ -2257,6 +2444,7 @@ function paintSoundResults(container, query, limit, result) {
     };
     img.addEventListener('error', onError);
   }
+  restoreResultScroll(container);
   const paintMs = Math.round(performance.now() - paintStart);
   if (paintMs > 80) safe(() => console.info(`[SGS-SYN] 渲染 ${paintMs}ms rows=${result.list.length}`));
   if (container.__sgsSynAutoSend) {
@@ -2287,7 +2475,8 @@ function drainSearchQueue() {
   searchSoundAsync(job).then(result => {
     clearTimeout(timeout);
     searchRuntime.active = null;
-    if (result && !job.token.cancelled && container.isConnected && container.__sgsSynQuery === job.query) {
+    if (result && !job.token.cancelled && container.isConnected && container.__sgsSynQuery === job.query &&
+        (container.__sgsSynGeneralId || 0) === (job.generalId || 0) && (container.__sgsSynSkinId || 0) === (job.skinId || 0)) {
       paintSoundResults(container, job.query, job.limit, result);
     }
     pumpSearchQueue();
@@ -2312,8 +2501,9 @@ function cancelSoundSearch(container) {
 
 function requestSoundSearch(container, query, limit, options) {
   if (!container) return;
-  const raw = String(query || '').trim().toLowerCase();
-  const cached = sound.searchCache.get(raw);
+  const generalId = Number(container.__sgsSynGeneralId) || 0;
+  const skinId = Number(container.__sgsSynSkinId) || 0;
+  const cached = sound.searchCache.get(soundSearchKey(query, generalId, skinId));
   cancelSoundSearch(container);
   container.__sgsSynQuery = query;
   container.__sgsSynLimit = limit;
@@ -2326,6 +2516,8 @@ function requestSoundSearch(container, query, limit, options) {
     container,
     query,
     limit,
+    generalId,
+    skinId,
     token: makeSearchToken(),
     remaining: sound.rows.length,
   };
@@ -2338,6 +2530,8 @@ function requestSoundSearch(container, query, limit, options) {
         container: active.container,
         query: active.query,
         limit: active.limit,
+          generalId: active.generalId,
+          skinId: active.skinId,
         token: makeSearchToken(),
         remaining: sound.rows.length,
       });
@@ -2357,6 +2551,7 @@ function renderSoundResults(container, query, limit, options) {
       container.__sgsSynAutoSend = false;
       const message = sound.error || '暂时没有可用的台词，请先进入牌局。';
       container.innerHTML = `<div class="sgs-syn-empty">${escapeHtml(message)}；可稍后点击搜索重试。</div>`;
+      restoreResultScroll(container);
     };
     if (sound.loading) {
       container.innerHTML = '<div class="sgs-syn-empty">正在读取锦囊袋台词目录…</div>';
@@ -2402,11 +2597,36 @@ function bindSoundResults(container, isPanel) {
   const rowOf = node => {
     const item = node && node.closest ? node.closest('.sgs-syn-phrase') : null;
     const key = item && item.getAttribute('data-sgs-syn-key');
-    return key ? sound.rowByKey.get(key) : null;
+    return key ? (container.__sgsSynRows && container.__sgsSynRows.get(key)) || sound.rowByKey.get(key) : null;
   };
   container.addEventListener('click', event => {
     const target = event.target;
     if (!target || !target.closest) return;
+    if (target.closest('[data-sgs-open-general]')) {
+      const root = container.closest && container.closest('.sgs-syn-workspace');
+      if (!root) {
+        const id = Number(target.closest('[data-sgs-open-general]').dataset.sgsOpenGeneral);
+        container.__sgsSynGeneralId = id;
+        container.__sgsSynSkinId = 0;
+        const modal = container.closest('.sgs-syn-modal');
+        if (!modal) return;
+        const input = modal.querySelector('.sgs-syn-input');
+        input.value = '';
+        updateModalFilter(modal, container);
+        renderSoundResults(container, '', getResultLimit(container.__sgsSynLimitKind));
+      }
+      event.preventDefault();
+      return;
+    }
+    const remove = target.closest('[data-sgs-history-remove]');
+    if (remove) {
+      event.preventDefault(); event.stopPropagation();
+      const row = rowOf(remove);
+      if (row && window.confirm('删除这句台词的发送记录和次数？')) {
+        library.phrases.delete(soundTextKey(row.text)); saveLibrary(); refreshWorkspaceRecords();
+      }
+      return;
+    }
     const playButton = target.closest('.sgs-syn-play');
     if (playButton) {
       event.preventDefault();
@@ -2430,6 +2650,7 @@ function bindSoundResults(container, isPanel) {
 
 // Source: src/sound-player.js
 function showSendSuccess(row) {
+  recordPhraseSent(row);
   toast(`已发送：${row.text.slice(0, 24)}`);
 }
 
@@ -2986,6 +3207,7 @@ function ensureSoundModal() {
         <button type="button" class="sgs-syn-modal-close" data-sgs-syn-close="1" aria-label="关闭">×</button>
       </div>
       <div class="sgs-syn-modal-body">
+        <div class="sgs-syn-toolbar"><span data-sgs-modal-filter></span><button type="button" class="sgs-syn-text-btn" data-sgs-modal-reset>全部武将 / 皮肤</button></div>
         <div class="sgs-syn-search-row">
           <input class="sgs-syn-input" id="sgs-syn-modal-input" type="text" spellcheck="false" autocomplete="off" placeholder="搜索台词或武将名，例如：仁德 刘备 / 画入我眸">
           <button type="button" class="sgs-syn-btn" id="sgs-syn-modal-search">搜索</button>
@@ -3001,6 +3223,11 @@ function ensureSoundModal() {
   const input = modal.querySelector('#sgs-syn-modal-input');
   const results = modal.querySelector('#sgs-syn-modal-results');
   const status = modal.querySelector('#sgs-syn-modal-status');
+  modal.querySelector('[data-sgs-modal-reset]').addEventListener('click', () => {
+    results.__sgsSynGeneralId = 0; results.__sgsSynSkinId = 0;
+    updateModalFilter(modal, results);
+    renderSoundResults(results, input.value, getResultLimit('modal'));
+  });
   sound.statusEls.push(status);
   bindSoundResults(results, false);
   bindLimitInput(modal);
@@ -3018,7 +3245,7 @@ function ensureSoundModal() {
     if (event.key !== 'Enter') return;
     if (event.isComposing || event.keyCode === 229 || soundSearchState(input).composing) return;
     event.preventDefault();
-    if (results.__sgsSynRendered !== input.value || results.__sgsSynRenderedLimit !== getResultLimit('modal')) {
+    if (!soundResultsAreCurrent(results, input.value, getResultLimit('modal'))) {
       runSoundSearch(input, results, 'modal', { autoSend: true });
       return;
     }
@@ -3036,12 +3263,22 @@ function ensureSoundModal() {
   updateSoundStatus();
 }
 
-function openSoundModal(query) {
+function updateModalFilter(modal, results) {
+  const general = generalById(results.__sgsSynGeneralId);
+  const skin = general && general.skins && general.skins.get(results.__sgsSynSkinId);
+  modal.querySelector('[data-sgs-modal-filter]').textContent = results.__sgsSynGeneralId
+    ? `${general ? general.name : '已选武将'} · ${skin || '全部皮肤'}` : '全部武将';
+}
+
+function openSoundModal(query, source) {
   ensureSoundModal();
   const modal = document.getElementById(MODAL_ID);
   if (!modal) return;
   const input = modal.querySelector('#sgs-syn-modal-input');
   const results = modal.querySelector('#sgs-syn-modal-results');
+  results.__sgsSynGeneralId = source && source.__sgsSynGeneralId || 0;
+  results.__sgsSynSkinId = source && source.__sgsSynSkinId || 0;
+  updateModalFilter(modal, results);
   modal.classList.add('is-open');
   if (input) {
     input.value = query || '';
@@ -3276,6 +3513,7 @@ function bindLimitInput(scope) {
     saveSettings();
     if (syncAll) syncLimitInputs();
     refreshSoundContainers();
+    refreshWorkspaceRecords();
   };
   input.addEventListener('input', () => {
     clearTimeout(timer);
@@ -3306,7 +3544,7 @@ function runSoundSearch(input, results, kind, options) {
   const state = soundSearchState(input);
   state.lastAt = Date.now();
   const limit = getResultLimit(kind);
-  if (!(options && options.autoSend) && results.__sgsSynRendered === input.value && results.__sgsSynRenderedLimit === limit) return;
+  if (!(options && options.autoSend) && soundResultsAreCurrent(results, input.value, limit)) return;
   renderSoundResults(results, input.value, limit, options);
 }
 
@@ -3360,7 +3598,7 @@ function bindSoundScope(scope, prefix, isPanel) {
     if (event.key !== 'Enter') return;
     if (event.isComposing || event.keyCode === 229 || soundSearchState(input).composing) return;
     event.preventDefault();
-    if (results.__sgsSynRendered !== input.value || results.__sgsSynRenderedLimit !== getResultLimit('panel')) {
+    if (!soundResultsAreCurrent(results, input.value, getResultLimit('panel'))) {
       runSoundSearch(input, results, 'panel', { autoSend: true });
       return;
     }
@@ -3368,7 +3606,7 @@ function bindSoundScope(scope, prefix, isPanel) {
     if (first) first.click();
   });
   if (open) {
-    open.addEventListener('click', () => openSoundModal(input.value || ''));
+    open.addEventListener('click', () => openSoundModal(input.value || '', results));
   }
 }
 
@@ -3414,10 +3652,7 @@ function activateSynTab(panel) {
     const top = tab.offsetTop + (tab.offsetHeight - glider.offsetHeight) / 2;
     glider.style.transform = `translate3d(0px, ${Math.max(0, Math.round(top))}px, 0px)`;
   }
-  const main = pane.querySelector('.jnd-pane-main');
-  if (main) main.scrollTop = 0;
-  const results = pane.querySelector('#sgs-syn-panel-results');
-  if (results) renderSoundResults(results, '', getResultLimit('panel'));
+  openWorkspace(pane);
 }
 
 function ensurePanelNodes(panel) {
@@ -3451,9 +3686,7 @@ function ensurePanelNodes(panel) {
           <h3><span class="jnd-h-ic"><svg viewBox="1.1 1.1 21.8 21.8"><path d="M12 3.5c.9 4.6 2.9 6.6 7.5 7.5-4.6.9-6.6 2.9-7.5 7.5-.9-4.6-2.9-6.6-7.5-7.5 4.6-.9 6.6-2.9 7.5-7.5z"></path><path d="M18.5 16.5v4M16.5 18.5h4"></path></svg></span><span>综合插件</span></h3>
           <span class="sgs-syn-by">by ${AUTHOR} · v${VERSION}</span>
         </div>
-        ${soundBlockHtml('panel')}
-        ${controlsHtml()}
-        <div class="sgs-syn-hint" id="sgs-syn-panel-status" style="margin-top:10px"></div>
+        ${workspaceHtml('panel')}
       </div>
     `;
     content.appendChild(pane);
@@ -3461,11 +3694,7 @@ function ensurePanelNodes(panel) {
 
   panelUi.tab = tab;
   panelUi.pane = pane;
-  bindControlsScope(pane);
-  bindSoundScope(pane, 'panel', true);
-  sound.statusEls = sound.statusEls.filter(el => el && el.isConnected);
-  const panelStatus = pane.querySelector('#sgs-syn-panel-status');
-  if (panelStatus && !sound.statusEls.includes(panelStatus)) sound.statusEls.push(panelStatus);
+  bindWorkspace(pane, 'panel');
   updateSoundStatus();
   syncChannelStatus();
   positionIntegratedTab(panel);
@@ -3496,6 +3725,7 @@ function removePanelNodes() {
   const tab = document.getElementById(TAB_ID);
   if (tab) tab.remove();
   const pane = document.getElementById(PANE_ID);
+  if (pane) rememberWorkspaceScroll(pane.querySelector('.sgs-syn-workspace'));
   if (pane) pane.remove();
   panelUi.tab = null;
   panelUi.pane = null;
@@ -3536,6 +3766,7 @@ function removeFallbackBall() {
   const ball = document.getElementById(BALL_ID);
   if (ball) ball.remove();
   const modal = document.getElementById(FLOAT_ID);
+  if (modal) rememberWorkspaceScroll(modal.querySelector('.sgs-syn-workspace'));
   if (modal) modal.remove();
 }
 
@@ -3645,6 +3876,7 @@ function removeWhiteDotAndPanel() {
   const dot = document.getElementById(WHITE_DOT_ID);
   if (dot) dot.remove();
   const panel = document.getElementById(STANDALONE_ID);
+  if (panel) rememberWorkspaceScroll(panel.querySelector('.sgs-syn-workspace'));
   if (panel) panel.remove();
   uiState.standaloneOpen = false;
 }
@@ -3660,21 +3892,12 @@ function ensureStandalonePanel() {
       <button type="button" class="sgs-syn-standalone-close" data-sgs-syn-standalone-close="1" aria-label="关闭">×</button>
     </div>
     <div class="sgs-syn-standalone-body">
-      ${soundBlockHtml('standalone')}
-      ${controlsHtml()}
-      <div class="sgs-syn-hint" id="sgs-syn-standalone-status" style="margin-top:10px"></div>
+      ${workspaceHtml('standalone')}
     </div>
   `;
   document.body.appendChild(panel);
   makeWindowDraggable(panel, panel.querySelector('.sgs-syn-standalone-head'), 'panelPos', null, false);
-  bindControlsScope(panel);
-  bindSoundScope(panel, 'standalone', false);
-  const status = panel.querySelector('#sgs-syn-standalone-status');
-  if (status) {
-    sound.statusEls = sound.statusEls.filter(el => el && el.isConnected);
-    if (!sound.statusEls.includes(status)) sound.statusEls.push(status);
-    updateSoundStatus();
-  }
+  bindWorkspace(panel, 'standalone');
   syncChannelStatus();
   panel.addEventListener('click', event => {
     const target = event.target && event.target.closest ? event.target : null;
@@ -3693,8 +3916,7 @@ function toggleStandalone(force) {
   if (dot) dot.classList.toggle('is-open', open);
   if (open) {
     applyStoredPosition(panel, settings.panelPos, 42, window.innerHeight - 148);
-    const results = panel.querySelector('#sgs-syn-standalone-results');
-    if (results) renderSoundResults(results, results.__sgsSynQuery || '', getResultLimit('panel'));
+    openWorkspace(panel);
   }
 }
 
@@ -3725,22 +3947,14 @@ function ensureFloatModal() {
         <span class="sgs-syn-modal-sub">by ${AUTHOR}</span>
         <button type="button" class="sgs-syn-modal-close" data-sgs-syn-float-close="1" aria-label="关闭">×</button>
       </div>
-      <div class="sgs-syn-modal-body" style="overflow:auto">
-        ${soundBlockHtml('float')}
-        ${controlsHtml()}
-        <div class="sgs-syn-hint" id="sgs-syn-float-status" style="margin-top:10px"></div>
+      <div class="sgs-syn-modal-body">
+        ${workspaceHtml('float')}
       </div>
       <div class="sgs-syn-modal-foot">锦囊袋面板出现后会自动切换为侧栏「综合」页。</div>
     </div>
   `;
   document.body.appendChild(modal);
-  bindControlsScope(modal);
-  bindSoundScope(modal, 'float', false);
-  const status = modal.querySelector('#sgs-syn-float-status');
-  if (status) {
-    sound.statusEls.push(status);
-    updateSoundStatus();
-  }
+  bindWorkspace(modal, 'float');
   syncChannelStatus();
   modal.addEventListener('click', event => {
     const target = event.target;
@@ -3756,8 +3970,10 @@ function openFloatPanel() {
   const modal = document.getElementById(FLOAT_ID);
   if (!modal) return;
   modal.classList.add('is-open');
-  const results = modal.querySelector('#sgs-syn-float-results');
-  if (results) renderSoundResults(results, results.__sgsSynQuery || '', getResultLimit('panel'));
+  if (!openWorkspace(modal)) {
+    const results = modal.querySelector('#sgs-syn-float-results');
+    if (results) renderSoundResults(results, results.__sgsSynQuery || '', getResultLimit('panel'));
+  }
 }
 
 function syncToggleUi() {
@@ -3773,6 +3989,342 @@ function syncToggleUi() {
     button.classList.toggle('is-capturing', uiState.capturingHotkey);
   }
   syncShotUi();
+}
+
+// Source: src/workspace.js
+function workspaceHtml(prefix) {
+  const titles = ['台词库', '常用台词', '武将', '设置'];
+  return `<div class="sgs-syn-workspace" data-sgs-workspace="${prefix}">
+    <nav class="sgs-syn-pages" role="tablist" aria-label="综合功能页面">
+      ${LIBRARY_PAGES.map((page, i) => `<button type="button" role="tab" id="${prefix}-tab-${page}" aria-controls="${prefix}-page-${page}" data-sgs-page="${page}">${titles[i]}</button>`).join('')}
+    </nav>
+    <div class="sgs-syn-workspace-scroll">
+      <section role="tabpanel" id="${prefix}-page-catalog" aria-labelledby="${prefix}-tab-catalog" data-sgs-section="catalog" hidden>
+        <div class="sgs-syn-quick-generals" data-sgs-quick-generals></div>
+        <div class="sgs-syn-filters">
+          <label>武将<select data-sgs-general aria-label="筛选武将"><option value="0">全部武将</option></select></label>
+          <label>皮肤<select data-sgs-skin aria-label="筛选皮肤"><option value="0">全部皮肤</option></select></label>
+          <button type="button" class="sgs-syn-text-btn" data-sgs-reset-filters>重置</button>
+        </div>
+        ${soundBlockHtml(prefix)}
+      </section>
+      <section role="tabpanel" id="${prefix}-page-history" aria-labelledby="${prefix}-tab-history" data-sgs-section="history" hidden>
+        <div class="sgs-syn-toolbar"><h4>常用台词</h4><button type="button" class="sgs-syn-text-btn" data-sgs-clear="history">清空记录</button></div>
+        <div class="sgs-syn-search-row">
+          <input class="sgs-syn-input" data-sgs-history-query aria-label="搜索发送记录" placeholder="搜索发送过的台词 / 武将">
+          <select class="sgs-syn-select" data-sgs-history-sort aria-label="发送记录排序"><option value="count">次数最多</option><option value="recent">最近发送</option></select>
+        </div>
+        <p class="sgs-syn-hint">成功发送后自动记录；相同文字合并计数。点台词再次发送，▶ 试听。</p>
+        ${limitRowHtml('panel')}
+        <div class="sgs-syn-results" data-sgs-history-results></div>
+      </section>
+      <section role="tabpanel" id="${prefix}-page-generals" aria-labelledby="${prefix}-tab-generals" data-sgs-section="generals" hidden>
+        <input class="sgs-syn-input sgs-syn-general-query" data-sgs-general-query aria-label="搜索武将" placeholder="搜索武将，点击头像查看台词">
+        <div data-sgs-general-list></div>
+      </section>
+      <section role="tabpanel" id="${prefix}-page-settings" aria-labelledby="${prefix}-tab-settings" data-sgs-section="settings" hidden>
+        ${controlsHtml()}
+        <div class="sgs-syn-sec"><span>记录管理</span></div>
+        <p class="sgs-syn-hint">记录保存在当前游戏网址的浏览器中，刷新后保留。清空记录不影响锦囊袋台词目录。</p>
+        <div class="sgs-syn-toolbar"><span>台词发送记录</span><button type="button" class="sgs-syn-text-btn" data-sgs-clear="history">清空台词记录</button></div>
+        <div class="sgs-syn-toolbar"><span>最近浏览武将</span><button type="button" class="sgs-syn-text-btn" data-sgs-clear="recent">清空最近浏览</button></div>
+      </section>
+    </div>
+    <div class="sgs-syn-workspace-status sgs-syn-hint" data-sgs-workspace-status></div>
+  </div>`;
+}
+
+function workspaceResults(root) {
+  return root.querySelector(`#sgs-syn-${root.dataset.sgsWorkspace}-results`);
+}
+
+function workspaceQuery(root) {
+  return root.querySelector(`#sgs-syn-${root.dataset.sgsWorkspace}-input`);
+}
+
+function rememberWorkspaceScroll(root) {
+  if (!root || !root.dataset.page || !root.__sgsOpened || root.__sgsRestoreScroll != null) return;
+  library.view.scroll[root.dataset.page] = root.querySelector('.sgs-syn-workspace-scroll').scrollTop;
+  saveLibrary(false);
+}
+
+function syncWorkspaceFilters(root) {
+  const results = workspaceResults(root);
+  results.__sgsSynGeneralId = Number(root.querySelector('[data-sgs-general]').value) || 0;
+  results.__sgsSynSkinId = Number(root.querySelector('[data-sgs-skin]').value) || 0;
+}
+
+function showWorkspacePage(root, page, remember = true) {
+  if (!LIBRARY_PAGES.includes(page)) return;
+  root.__sgsOpened = true;
+  const savedScroll = library.view.scroll[page] || 0;
+  root.dataset.page = page;
+  if (remember) { library.view.page = page; saveLibrary(); }
+  for (const button of root.querySelectorAll('[data-sgs-page]')) {
+    const selected = button.dataset.sgsPage === page;
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  }
+  for (const section of root.querySelectorAll('[data-sgs-section]')) section.hidden = section.dataset.sgsSection !== page;
+  const scroller = root.querySelector('.sgs-syn-workspace-scroll');
+  root.__sgsRestoreScroll = savedScroll;
+  scroller.scrollTop = savedScroll;
+  if (page === 'history') renderHistoryPage(root);
+  if (page === 'settings') root.__sgsRestoreScroll = null;
+  if (page === 'catalog' || page === 'generals') {
+    if (page === 'catalog') renderSoundResults(workspaceResults(root), workspaceQuery(root).value, getResultLimit('panel'));
+    const list = root.querySelector('[data-sgs-general-list]');
+    if (page === 'generals' && !sound.loaded) list.innerHTML = '<div class="sgs-syn-empty">正在读取武将目录…</div>';
+    ensureSoundIndex().then(() => ensureGeneralDirectory()).then(() => {
+      if (!root.isConnected) return;
+      updateWorkspaceDirectory(root);
+      if (root.dataset.page === 'generals') renderGeneralPage(root);
+    }).catch(() => {
+      if (root.isConnected && root.dataset.page === 'generals') list.innerHTML = '<div class="sgs-syn-empty">目录暂时不可用，请稍后切换页面重试。</div>';
+    });
+  }
+  refreshWorkspaceQuickGenerals(root);
+}
+
+function generalById(id) {
+  id = Number(id);
+  return library.directory.get(id) || library.pinned.find(g => g.id === id) || library.recent.find(g => g.id === id);
+}
+
+function selectWorkspaceGeneral(root, id) {
+  id = Number(id) || 0;
+  const general = generalById(id);
+  if (id && !general) return;
+  if (general) rememberGeneral(general);
+  library.view.generalId = id;
+  library.view.skinId = 0;
+  library.view.query = '';
+  library.view.scroll.catalog = 0;
+  workspaceQuery(root).value = '';
+  updateWorkspaceDirectory(root);
+  showWorkspacePage(root, 'catalog');
+  root.querySelector('.sgs-syn-workspace-scroll').scrollTop = 0;
+  refreshWorkspaceRecords();
+}
+
+function updateWorkspaceDirectory(root) {
+  const generalSelect = root.querySelector('[data-sgs-general]');
+  if (root.__sgsDirectory !== library.directory || !generalSelect.querySelector(`option[value="${library.view.generalId}"]`)) {
+    root.__sgsDirectory = library.directory;
+    const entries = [...library.directory.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    const saved = generalById(library.view.generalId);
+    if (saved && !library.directory.has(saved.id)) entries.push(saved);
+    generalSelect.innerHTML = '<option value="0">全部武将</option>' + entries.map(g => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join('');
+  }
+  generalSelect.value = String(library.view.generalId);
+  // Preserve a saved filter even before the full directory has arrived.
+  if (!generalSelect.value && library.view.generalId) {
+    generalSelect.insertAdjacentHTML('beforeend', `<option value="${library.view.generalId}">武将 ${library.view.generalId}</option>`);
+    generalSelect.value = String(library.view.generalId);
+  }
+  const general = library.directory.get(library.view.generalId);
+  const skins = root.querySelector('[data-sgs-skin]');
+  skins.innerHTML = '<option value="0">全部皮肤</option>' + (general ? [...general.skins].map(([id, name]) => `<option value="${id}">${escapeHtml(name)}</option>`).join('') : '');
+  skins.disabled = !general;
+  skins.value = String(library.view.skinId);
+  if (!skins.value) skins.value = '0';
+  syncWorkspaceFilters(root);
+}
+
+function refreshWorkspaceQuickGenerals(root) {
+  const items = [...library.pinned, ...library.recent].filter((g, i, all) => all.findIndex(other => other.id === g.id) === i).slice(0, 8);
+  root.querySelector('[data-sgs-quick-generals]').innerHTML = `<span>快捷武将</span>${items.map(g => `<button type="button" class="sgs-syn-chip" data-sgs-open-general="${g.id}" aria-pressed="${library.view.generalId === g.id}">${escapeHtml(g.name)}</button>`).join('') || '<span class="sgs-syn-muted">在武将页选择后显示在这里</span>'}`;
+}
+
+function renderHistoryPage(root) {
+  const container = root.querySelector('[data-sgs-history-results]');
+  const entries = historyEntries(root.querySelector('[data-sgs-history-query]').value, root.querySelector('[data-sgs-history-sort]').value);
+  container.__sgsSynHistory = true;
+  const rows = entries.slice(0, getResultLimit('panel')).map(entry => {
+    const current = sound.rowByKey.get(entry.row.key);
+    return current && soundTextKey(current.text) === soundTextKey(entry.row.text) ? current : entry.row;
+  });
+  paintSoundResults(container, '', getResultLimit('panel'), { list: rows, total: entries.length });
+  if (!entries.length) container.innerHTML = `<div class="sgs-syn-empty">${library.phrases.size ? '没有匹配的发送记录。' : '还没有发送记录。成功发送的台词会自动保存在这里。'}</div>`;
+}
+
+function generalCard(g) {
+  const pinned = library.pinned.some(item => item.id === g.id);
+  const urls = generalHeadUrls(g.id, g.skinId || 0);
+  return `<div class="sgs-syn-general-card">
+    <button type="button" class="sgs-syn-general-open" data-sgs-open-general="${g.id}" title="查看${escapeHtml(g.name)}的台词">
+      <span class="sgs-syn-general-avatar">${urls.length ? `<img src="${escapeHtml(urls[0])}" alt="" loading="lazy">` : ''}<span>${escapeHtml(g.name.slice(0, 1))}</span></span>
+      <span>${escapeHtml(g.name)}</span>
+    </button>
+    <button type="button" class="sgs-syn-pin" data-sgs-pin-general="${g.id}" aria-label="${pinned ? '取消固定' : '固定'}${escapeHtml(g.name)}" aria-pressed="${pinned}">${pinned ? '已固定' : '固定'}</button>
+  </div>`;
+}
+
+function renderGeneralPage(root) {
+  const target = root.querySelector('[data-sgs-general-list]');
+  const query = root.querySelector('[data-sgs-general-query]').value.trim().toLowerCase();
+  const matches = g => !query || g.name.toLowerCase().includes(query);
+  const section = (title, items, action = '') => `<div class="sgs-syn-toolbar"><h4>${title}</h4>${action}</div><div class="sgs-syn-general-grid">${items.map(generalCard).join('') || '<p class="sgs-syn-muted">暂无武将</p>'}</div>`;
+  const all = [...library.directory.values()].filter(matches).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  root.__sgsGeneralLimit = root.__sgsGeneralLimit || 80;
+  target.innerHTML = section('已固定', library.pinned.filter(matches)) +
+    section('最近浏览', library.recent.filter(matches), '<button type="button" class="sgs-syn-text-btn" data-sgs-clear="recent">清空最近</button>') +
+    section(`全部武将 · ${all.length}`, all.slice(0, root.__sgsGeneralLimit)) +
+    (all.length > root.__sgsGeneralLimit ? '<button type="button" class="sgs-syn-btn sgs-syn-more" data-sgs-more-generals>显示更多武将</button>' : '') +
+    (!sound.loaded ? `<p class="sgs-syn-hint">${escapeHtml(sound.error || '目录未载入，请稍后切换页面重试。')}</p>` : '');
+  for (const img of target.querySelectorAll('img')) img.addEventListener('error', () => img.remove(), { once: true });
+  if (root.__sgsRestoreScroll != null) {
+    root.querySelector('.sgs-syn-workspace-scroll').scrollTop = root.__sgsRestoreScroll;
+    root.__sgsRestoreScroll = null;
+  }
+}
+
+function refreshWorkspaceRecords() {
+  for (const root of document.querySelectorAll('.sgs-syn-workspace')) {
+    refreshWorkspaceQuickGenerals(root);
+    if (root.dataset.page === 'history') renderHistoryPage(root);
+    if (root.dataset.page === 'generals') renderGeneralPage(root);
+  }
+  // Update counts without rebuilding the catalog rows under the pointer.
+  for (const el of document.querySelectorAll('[data-sgs-use-count]')) {
+    const entry = library.phrases.get(el.dataset.sgsUseCount);
+    el.textContent = entry ? `已发 ${entry.count} 次` : '';
+  }
+}
+
+function bindWorkspace(scope, prefix) {
+  const root = scope.querySelector('.sgs-syn-workspace');
+  if (!root || root.__sgsWorkspaceBound) return;
+  root.__sgsWorkspaceBound = true;
+  const query = workspaceQuery(root);
+  query.value = library.view.query;
+  root.querySelector('[data-sgs-history-query]').value = library.view.historyQuery;
+  root.querySelector('[data-sgs-history-sort]').value = library.view.historySort;
+  root.querySelector('[data-sgs-general-query]').value = library.view.generalQuery;
+  bindControlsScope(root);
+  bindSoundScope(root, prefix, true);
+  const history = root.querySelector('[data-sgs-history-results]');
+  history.__sgsSynHistory = true;
+  bindSoundResults(history, true);
+  for (const section of root.querySelectorAll('[data-sgs-section]')) bindLimitInput(section);
+  const status = root.querySelector('[data-sgs-workspace-status]');
+  sound.statusEls = sound.statusEls.filter(el => el && el.isConnected);
+  sound.statusEls.push(status);
+  root.addEventListener('input', event => {
+    if (event.target === query) { library.view.query = query.value; saveLibrary(false); }
+    if (event.target.matches('[data-sgs-history-query]')) {
+      library.view.historyQuery = event.target.value; saveLibrary(false); renderHistoryPage(root);
+    }
+    if (event.target.matches('[data-sgs-general-query]')) {
+      library.view.generalQuery = event.target.value; root.__sgsGeneralLimit = 80; saveLibrary(false); renderGeneralPage(root);
+    }
+  });
+  // The search input intentionally stops bubbling game events.
+  query.addEventListener('input', () => { library.view.query = query.value; saveLibrary(false); });
+  root.addEventListener('change', event => {
+    if (event.target.matches('[data-sgs-general]')) selectWorkspaceGeneral(root, event.target.value);
+    if (event.target.matches('[data-sgs-skin]')) {
+      library.view.skinId = Number(event.target.value) || 0;
+      syncWorkspaceFilters(root); saveLibrary();
+      renderSoundResults(workspaceResults(root), query.value, getResultLimit('panel'));
+    }
+    if (event.target.matches('[data-sgs-history-sort]')) {
+      library.view.historySort = event.target.value; saveLibrary(); renderHistoryPage(root);
+    }
+  });
+  root.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.hasAttribute('data-sgs-page')) showWorkspacePage(root, button.dataset.sgsPage);
+    if (button.hasAttribute('data-sgs-open-general')) selectWorkspaceGeneral(root, button.dataset.sgsOpenGeneral);
+    if (button.hasAttribute('data-sgs-reset-filters')) selectWorkspaceGeneral(root, 0);
+    if (button.hasAttribute('data-sgs-pin-general')) {
+      togglePinnedGeneral(generalById(button.dataset.sgsPinGeneral)); refreshWorkspaceRecords();
+    }
+    if (button.hasAttribute('data-sgs-clear')) clearLibraryRecords(button.dataset.sgsClear);
+    if (button.hasAttribute('data-sgs-more-generals')) { root.__sgsGeneralLimit += 80; renderGeneralPage(root); }
+  });
+  root.addEventListener('keydown', event => {
+    if (event.target.matches('input, select, textarea')) event.stopPropagation();
+    const tab = event.target.closest('[data-sgs-page]');
+    if (tab && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      const index = LIBRARY_PAGES.indexOf(tab.dataset.sgsPage);
+      const page = event.key === 'Home' ? 'catalog' : event.key === 'End' ? 'settings' : LIBRARY_PAGES[(index + (event.key === 'ArrowRight' ? 1 : 3)) % 4];
+      showWorkspacePage(root, page); root.querySelector(`[data-sgs-page="${page}"]`).focus();
+    }
+  });
+  const scroller = root.querySelector('.sgs-syn-workspace-scroll');
+  scroller.addEventListener('scroll', () => rememberWorkspaceScroll(root), { passive: true });
+  updateWorkspaceDirectory(root);
+  // Mounting a hidden panel must not trigger catalog loading.
+  for (const section of root.querySelectorAll('[data-sgs-section]')) section.hidden = section.dataset.sgsSection !== library.view.page;
+  root.dataset.page = library.view.page;
+  for (const tab of root.querySelectorAll('[data-sgs-page]')) {
+    tab.setAttribute('aria-selected', String(tab.dataset.sgsPage === library.view.page));
+    tab.tabIndex = tab.dataset.sgsPage === library.view.page ? 0 : -1;
+  }
+  scroller.scrollTop = library.view.scroll[library.view.page] || 0;
+  refreshWorkspaceQuickGenerals(root);
+  updateSoundStatus();
+}
+
+function openWorkspace(scope) {
+  const root = scope && scope.querySelector('.sgs-syn-workspace');
+  if (root) showWorkspacePage(root, root.dataset.page || library.view.page, false);
+  return !!root;
+}
+
+// Source: src/workspace-styles.js
+function workspaceCss() {
+  return `
+    #${PANE_ID} .jnd-pane-main { display:flex; flex-direction:column; overflow:hidden; padding-bottom:0; min-height:0; box-sizing:border-box; }
+    #${PANE_ID} .jnd-pane-head { flex-shrink:0; }
+    #${STANDALONE_ID} { width:min(430px, calc(100vw - 36px)); height:min(74vh, 690px); }
+    .sgs-syn-standalone-body { display:flex; flex-direction:column; overflow:hidden; padding:0 12px 8px; }
+    #${FLOAT_ID} .sgs-syn-modal-card { height:min(78vh, 720px); }
+    #${FLOAT_ID} .sgs-syn-modal-body { flex:1; overflow:hidden; padding-top:0; }
+    .sgs-syn-workspace { display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; color:#eadbb9; font:13px/1.5 'Microsoft YaHei',sans-serif; }
+    .sgs-syn-workspace [hidden] { display:none !important; }
+    .sgs-syn-pages { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:2px; flex-shrink:0; padding:8px 0; border-bottom:1px solid #d6ad4e33; }
+    .sgs-syn-pages button { min-width:0; padding:9px 2px; border:0; border-radius:5px; background:transparent; color:#ac956f; cursor:pointer; font:inherit; white-space:nowrap; }
+    .sgs-syn-pages button[aria-selected=true] { color:#ffe2a1; background:#c49a4326; box-shadow:inset 0 -2px #d6ad4e; }
+    .sgs-syn-workspace button:focus-visible, .sgs-syn-workspace select:focus-visible { outline:2px solid #d6ad4e; outline-offset:2px; }
+    .sgs-syn-workspace-scroll { min-height:0; flex:1; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#8f7347 #19150f; padding:10px 3px 14px; }
+    .sgs-syn-workspace-status { flex-shrink:0; margin:0; padding:7px 2px 3px; border-top:1px solid #d6ad4e22; font-size:11px; overflow-wrap:anywhere; }
+    .sgs-syn-workspace .sgs-syn-sec:first-child { margin-top:4px; }
+    .sgs-syn-filters { display:flex; flex-wrap:wrap; align-items:flex-end; gap:8px; margin:10px 0; }
+    .sgs-syn-filters label { flex:1; min-width:90px; color:#b89f75; font-size:11px; }
+    .sgs-syn-filters select, .sgs-syn-select { display:block; box-sizing:border-box; max-width:100%; width:100%; height:32px; margin-top:3px; padding:0 6px; border:1px solid #d6ad4e50; border-radius:5px; background:#201a12; color:#eadbb9; font:12px 'Microsoft YaHei',sans-serif; }
+    .sgs-syn-filters select:disabled { opacity:.55; }
+    .sgs-syn-search-row .sgs-syn-select { width:100px; flex-shrink:0; height:34px; margin:0; }
+    .sgs-syn-quick-generals { display:flex; flex-wrap:wrap; align-items:center; gap:5px; color:#aa936d; font-size:11px; }
+    .sgs-syn-chip { padding:4px 8px; color:#d9c49d; background:#d6ad4e0d; border:1px solid #d6ad4e30; border-radius:5px; cursor:pointer; font:12px 'Microsoft YaHei',sans-serif; }
+    .sgs-syn-chip:hover, .sgs-syn-chip[aria-pressed=true] { border-color:#d6ad4e; color:#ffe2a1; }
+    .sgs-syn-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin:12px 0 8px; }
+    .sgs-syn-toolbar h4 { margin:0; font-size:14px; color:#e4c78f; font-weight:500; }
+    .sgs-syn-text-btn { flex-shrink:0; padding:5px 7px; color:#bca274; border:1px solid #d6ad4e30; background:transparent; border-radius:4px; cursor:pointer; font:12px 'Microsoft YaHei',sans-serif; }
+    .sgs-syn-text-btn:hover { border-color:#d6ad4e99; color:#ffe2a1; }
+    .sgs-syn-general-query { width:100%; }
+    .sgs-syn-general-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(72px,1fr)); gap:8px; }
+    .sgs-syn-general-card { min-width:0; display:flex; flex-direction:column; border:1px solid #d6ad4e25; border-radius:6px; overflow:hidden; background:#ffffff04; }
+    .sgs-syn-general-open { display:flex; flex-direction:column; gap:5px; align-items:center; min-width:0; padding:9px 3px 5px; color:#e4d0a5; font:12px 'Microsoft YaHei',sans-serif; background:transparent; border:0; cursor:pointer; overflow-wrap:anywhere; }
+    .sgs-syn-general-avatar { position:relative; display:grid; place-items:center; width:48px; height:48px; border:1px solid #d6ad4e66; border-radius:5px; background:#3a2e1d; color:#d6b574; font:22px 'KaiTi',serif; overflow:hidden; }
+    .sgs-syn-general-avatar img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:1; }
+    .sgs-syn-pin { margin:0; padding:5px 0; border:0; border-top:1px solid #d6ad4e18; color:#9d8968; background:transparent; font:10px 'Microsoft YaHei',sans-serif; cursor:pointer; }
+    .sgs-syn-pin[aria-pressed=true] { color:#eac87e; background:#d6ad4e0f; }
+    .sgs-syn-more { width:100%; margin-top:12px; }
+    .sgs-syn-muted { color:#9e8967; font-size:11px; }
+    .sgs-syn-usage { margin-left:auto; color:#bda16b; white-space:nowrap; }
+    .sgs-syn-general-link { border:0; padding:0; background:transparent; color:#d9bb7e; cursor:pointer; font:inherit; text-decoration:underline; text-underline-offset:3px; }
+    .sgs-syn-history-remove { border:0; padding:5px; background:transparent; color:#b19a77; cursor:pointer; font:11px 'Microsoft YaHei',sans-serif; }
+    .sgs-syn-phrase { overflow-wrap:anywhere; }
+    #${FLOAT_ID} .jnd-opt { display:flex; gap:10px; align-items:center; }
+    #${FLOAT_ID} .jnd-opt-tx { flex:1; }
+    #${FLOAT_ID} .jnd-opt-name, #${FLOAT_ID} .jnd-opt-desc { display:block; }
+    #${FLOAT_ID} .jnd-opt-desc { color:#9f8965; font-size:11px; }
+    @media(max-width:400px) { .sgs-syn-pages button { font-size:12px; } .sgs-syn-phrase { padding:7px; gap:6px; } .sgs-syn-phrase-avatar { width:34px; height:34px; } }
+  `;
 }
 
 // Source: src/hotkeys.js
@@ -4060,6 +4612,7 @@ watchLongTasks();
 window.addEventListener('keydown', handleHotkeyKeydown, true);
 window.addEventListener('keyup', handleShotKeyup, true);
 window.addEventListener('keypress', handleShotKeyup, true);
+window.addEventListener('pagehide', () => saveLibrary());
 setInterval(() => {
   installGlobalCss();
   if (!document.body) return;

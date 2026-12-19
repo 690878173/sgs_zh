@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         三国杀·体验优化综合插件
 // @namespace    https://github.com/user7050030/sgs-synthesize-plugin
-// @version      1.3.3
-// @description  设置展示搜索、立即去红点/新标、锦囊袋圆点入口、屏蔽对手发言/皮肤特效/武将台词、/sound 台词搜索、内置语音试听与发送、快捷键连拍截图（叠音音效，预设：无 / 保存音 / 提示音 / 截图音 / 快门音）。
+// @version      1.4.0
+// @description  四页综合面板：台词库、按发送次数排序的常用台词、最近与固定武将、设置；支持台词去重、语音试听与发送、聊天特效屏蔽及快捷键截图。
 // @author       Tihaon7050030
 // @homepageURL  https://github.com/690878173/sgs_zh
 // @updateURL    https://raw.githubusercontent.com/690878173/sgs_zh/main/dist/sgs-synthesize-plugin.meta.js

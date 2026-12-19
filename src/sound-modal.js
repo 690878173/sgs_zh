@@ -13,6 +13,7 @@ function ensureSoundModal() {
         <button type="button" class="sgs-syn-modal-close" data-sgs-syn-close="1" aria-label="关闭">×</button>
       </div>
       <div class="sgs-syn-modal-body">
+        <div class="sgs-syn-toolbar"><span data-sgs-modal-filter></span><button type="button" class="sgs-syn-text-btn" data-sgs-modal-reset>全部武将 / 皮肤</button></div>
         <div class="sgs-syn-search-row">
           <input class="sgs-syn-input" id="sgs-syn-modal-input" type="text" spellcheck="false" autocomplete="off" placeholder="搜索台词或武将名，例如：仁德 刘备 / 画入我眸">
           <button type="button" class="sgs-syn-btn" id="sgs-syn-modal-search">搜索</button>
@@ -28,6 +29,11 @@ function ensureSoundModal() {
   const input = modal.querySelector('#sgs-syn-modal-input');
   const results = modal.querySelector('#sgs-syn-modal-results');
   const status = modal.querySelector('#sgs-syn-modal-status');
+  modal.querySelector('[data-sgs-modal-reset]').addEventListener('click', () => {
+    results.__sgsSynGeneralId = 0; results.__sgsSynSkinId = 0;
+    updateModalFilter(modal, results);
+    renderSoundResults(results, input.value, getResultLimit('modal'));
+  });
   sound.statusEls.push(status);
   bindSoundResults(results, false);
   bindLimitInput(modal);
@@ -45,7 +51,7 @@ function ensureSoundModal() {
     if (event.key !== 'Enter') return;
     if (event.isComposing || event.keyCode === 229 || soundSearchState(input).composing) return;
     event.preventDefault();
-    if (results.__sgsSynRendered !== input.value || results.__sgsSynRenderedLimit !== getResultLimit('modal')) {
+    if (!soundResultsAreCurrent(results, input.value, getResultLimit('modal'))) {
       runSoundSearch(input, results, 'modal', { autoSend: true });
       return;
     }
@@ -63,12 +69,22 @@ function ensureSoundModal() {
   updateSoundStatus();
 }
 
-function openSoundModal(query) {
+function updateModalFilter(modal, results) {
+  const general = generalById(results.__sgsSynGeneralId);
+  const skin = general && general.skins && general.skins.get(results.__sgsSynSkinId);
+  modal.querySelector('[data-sgs-modal-filter]').textContent = results.__sgsSynGeneralId
+    ? `${general ? general.name : '已选武将'} · ${skin || '全部皮肤'}` : '全部武将';
+}
+
+function openSoundModal(query, source) {
   ensureSoundModal();
   const modal = document.getElementById(MODAL_ID);
   if (!modal) return;
   const input = modal.querySelector('#sgs-syn-modal-input');
   const results = modal.querySelector('#sgs-syn-modal-results');
+  results.__sgsSynGeneralId = source && source.__sgsSynGeneralId || 0;
+  results.__sgsSynSkinId = source && source.__sgsSynSkinId || 0;
+  updateModalFilter(modal, results);
   modal.classList.add('is-open');
   if (input) {
     input.value = query || '';

@@ -23,13 +23,33 @@ function soundTextKey(text) {
   return String(text || '').trim().replace(/\s+/g, ' ');
 }
 
+function soundSearchKey(query, generalId = 0, skinId = 0) {
+  const raw = String(query || '').trim().toLowerCase();
+  return generalId || skinId ? JSON.stringify([raw, Number(generalId) || 0, Number(skinId) || 0]) : raw;
+}
+
+function soundResultsAreCurrent(container, query, limit) {
+  return container.__sgsSynRendered === query && container.__sgsSynRenderedLimit === limit &&
+    (container.__sgsSynRenderedFilter ?? soundSearchKey(query)) === soundSearchKey(query, container.__sgsSynGeneralId, container.__sgsSynSkinId);
+}
+
+function restoreResultScroll(container) {
+  const workspace = container.closest && container.closest('.sgs-syn-workspace');
+  const section = container.closest && container.closest('[data-sgs-section]');
+  if (workspace && section && section.dataset.sgsSection === workspace.dataset.page && workspace.__sgsRestoreScroll != null) {
+    workspace.querySelector('.sgs-syn-workspace-scroll').scrollTop = workspace.__sgsRestoreScroll;
+    workspace.__sgsRestoreScroll = null;
+  }
+}
+
 async function searchSoundAsync(job) {
   const query = job.query;
   const limit = job.limit;
   const token = job.token;
   const raw = String(query || '').trim().toLowerCase();
   const parts = raw.match(/[\u4e00-\u9fff]+|[a-z0-9]+/g) || [];
-  const cached = sound.searchCache.get(raw);
+  const cacheKey = soundSearchKey(raw, job.generalId, job.skinId);
+  const cached = sound.searchCache.get(cacheKey);
   if (cached) {
     return { list: cached.rows.slice(0, limit), total: cached.total };
   }
@@ -42,6 +62,8 @@ async function searchSoundAsync(job) {
     for (let i = index; i < end; i++) {
       const row = rows[i];
       if (!row.general) continue;
+      if (job.generalId && !rowGenerals(row).some(g => g.id === job.generalId)) continue;
+      if (job.skinId && Number(row.skinId) !== job.skinId) continue;
       let score = 0;
       if (parts.length) {
         if (!row.hay) prepareSoundRow(row);
@@ -87,7 +109,7 @@ async function searchSoundAsync(job) {
     return 0;
   });
   const top = scored.slice(0, Math.min(200, scored.length)).map(item => item.row);
-  sound.searchCache.set(raw, { rows: top, total: scored.length });
+  sound.searchCache.set(cacheKey, { rows: top, total: scored.length });
   if (sound.searchCache.size > 12) {
     const oldest = sound.searchCache.keys().next().value;
     sound.searchCache.delete(oldest);
@@ -99,27 +121,33 @@ function paintSoundResults(container, query, limit, result) {
   container.__sgsSynRendered = query;
   container.__sgsSynRenderedLimit = limit;
   container.__sgsSynTotal = result.total;
+  container.__sgsSynRenderedFilter = soundSearchKey(query, container.__sgsSynGeneralId, container.__sgsSynSkinId);
+  container.__sgsSynRows = new Map(result.list.map(row => [row.key, row]));
   const totalEl = container.parentElement && container.parentElement.querySelector('[data-sgs-syn-limit-total]');
   if (totalEl) totalEl.textContent = String(result.total);
   if (!result.list.length) {
     container.innerHTML = '<div class="sgs-syn-empty">没有匹配的台词，换个武将名或台词关键词试试。</div>';
     container.__sgsSynAutoSend = false;
+    restoreResultScroll(container);
     return;
   }
   const paintStart = performance.now();
   const html = result.list.map(row => {
-    const general = row.general ? `<b>${escapeHtml(row.general)}</b>` : '';
+    const general = row.general ? `<b>${rowGenerals(row).length ? rowGenerals(row).map(g => `<button type="button" class="sgs-syn-general-link" data-sgs-open-general="${g.id}">${escapeHtml(g.name)}</button>`).join('、') : escapeHtml(row.general)}</b>` : '';
     const skin = row.skin ? `<i>${escapeHtml(row.skin)}</i>` : '';
     const skill = row.skill ? `<em>[${escapeHtml(row.skill)}]</em>` : '';
+    const entry = library.phrases.get(soundTextKey(row.text));
+    const usage = `<span class="sgs-syn-usage" data-sgs-use-count="${escapeHtml(soundTextKey(row.text))}">${entry ? `已发 ${entry.count} 次` : ''}</span>`;
     const heads = generalHeadUrls(row.generalId, row.skinId);
     const avatar = heads.length
       ? `<img class="sgs-syn-phrase-avatar" src="${escapeHtml(heads[0])}" alt="" loading="lazy" data-sgs-syn-head="${row.generalId || 0}" data-sgs-syn-head-index="0" data-sgs-syn-head-urls="${escapeHtml(JSON.stringify(heads))}">`
       : '';
     return `<div class="sgs-syn-phrase" data-sgs-syn-key="${escapeHtml(row.key)}" role="button" tabindex="0" title="点击发送这句台词，右侧 ▶ 试听">` +
       `<span class="sgs-syn-phrase-main"><span class="sgs-syn-phrase-text">${escapeHtml(row.text)}</span>` +
-      `<span class="sgs-syn-phrase-meta">${general}${skin}${skill}</span></span>` +
+      `<span class="sgs-syn-phrase-meta">${general}${skin}${skill}${usage}</span></span>` +
       avatar +
       '<button type="button" class="sgs-syn-play" data-sgs-syn-play="1" title="试听这句台词的语音" aria-label="试听">▶</button>' +
+      (container.__sgsSynHistory ? `<button type="button" class="sgs-syn-history-remove" data-sgs-history-remove="${escapeHtml(row.key)}" aria-label="删除此条发送记录">删除</button>` : '') +
       '</div>';
   }).join('');
   container.innerHTML = html;
@@ -138,6 +166,7 @@ function paintSoundResults(container, query, limit, result) {
     };
     img.addEventListener('error', onError);
   }
+  restoreResultScroll(container);
   const paintMs = Math.round(performance.now() - paintStart);
   if (paintMs > 80) safe(() => console.info(`[SGS-SYN] 渲染 ${paintMs}ms rows=${result.list.length}`));
   if (container.__sgsSynAutoSend) {
@@ -168,7 +197,8 @@ function drainSearchQueue() {
   searchSoundAsync(job).then(result => {
     clearTimeout(timeout);
     searchRuntime.active = null;
-    if (result && !job.token.cancelled && container.isConnected && container.__sgsSynQuery === job.query) {
+    if (result && !job.token.cancelled && container.isConnected && container.__sgsSynQuery === job.query &&
+        (container.__sgsSynGeneralId || 0) === (job.generalId || 0) && (container.__sgsSynSkinId || 0) === (job.skinId || 0)) {
       paintSoundResults(container, job.query, job.limit, result);
     }
     pumpSearchQueue();
@@ -193,8 +223,9 @@ function cancelSoundSearch(container) {
 
 function requestSoundSearch(container, query, limit, options) {
   if (!container) return;
-  const raw = String(query || '').trim().toLowerCase();
-  const cached = sound.searchCache.get(raw);
+  const generalId = Number(container.__sgsSynGeneralId) || 0;
+  const skinId = Number(container.__sgsSynSkinId) || 0;
+  const cached = sound.searchCache.get(soundSearchKey(query, generalId, skinId));
   cancelSoundSearch(container);
   container.__sgsSynQuery = query;
   container.__sgsSynLimit = limit;
@@ -207,6 +238,8 @@ function requestSoundSearch(container, query, limit, options) {
     container,
     query,
     limit,
+    generalId,
+    skinId,
     token: makeSearchToken(),
     remaining: sound.rows.length,
   };
@@ -219,6 +252,8 @@ function requestSoundSearch(container, query, limit, options) {
         container: active.container,
         query: active.query,
         limit: active.limit,
+          generalId: active.generalId,
+          skinId: active.skinId,
         token: makeSearchToken(),
         remaining: sound.rows.length,
       });
@@ -238,6 +273,7 @@ function renderSoundResults(container, query, limit, options) {
       container.__sgsSynAutoSend = false;
       const message = sound.error || '暂时没有可用的台词，请先进入牌局。';
       container.innerHTML = `<div class="sgs-syn-empty">${escapeHtml(message)}；可稍后点击搜索重试。</div>`;
+      restoreResultScroll(container);
     };
     if (sound.loading) {
       container.innerHTML = '<div class="sgs-syn-empty">正在读取锦囊袋台词目录…</div>';
@@ -283,11 +319,36 @@ function bindSoundResults(container, isPanel) {
   const rowOf = node => {
     const item = node && node.closest ? node.closest('.sgs-syn-phrase') : null;
     const key = item && item.getAttribute('data-sgs-syn-key');
-    return key ? sound.rowByKey.get(key) : null;
+    return key ? (container.__sgsSynRows && container.__sgsSynRows.get(key)) || sound.rowByKey.get(key) : null;
   };
   container.addEventListener('click', event => {
     const target = event.target;
     if (!target || !target.closest) return;
+    if (target.closest('[data-sgs-open-general]')) {
+      const root = container.closest && container.closest('.sgs-syn-workspace');
+      if (!root) {
+        const id = Number(target.closest('[data-sgs-open-general]').dataset.sgsOpenGeneral);
+        container.__sgsSynGeneralId = id;
+        container.__sgsSynSkinId = 0;
+        const modal = container.closest('.sgs-syn-modal');
+        if (!modal) return;
+        const input = modal.querySelector('.sgs-syn-input');
+        input.value = '';
+        updateModalFilter(modal, container);
+        renderSoundResults(container, '', getResultLimit(container.__sgsSynLimitKind));
+      }
+      event.preventDefault();
+      return;
+    }
+    const remove = target.closest('[data-sgs-history-remove]');
+    if (remove) {
+      event.preventDefault(); event.stopPropagation();
+      const row = rowOf(remove);
+      if (row && window.confirm('删除这句台词的发送记录和次数？')) {
+        library.phrases.delete(soundTextKey(row.text)); saveLibrary(); refreshWorkspaceRecords();
+      }
+      return;
+    }
     const playButton = target.closest('.sgs-syn-play');
     if (playButton) {
       event.preventDefault();

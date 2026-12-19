@@ -1,4 +1,5 @@
 function showSendSuccess(row) {
+  recordPhraseSent(row);
   toast(`已发送：${row.text.slice(0, 24)}`);
 }
 

@@ -251,7 +251,7 @@ test('opening the fallback panel starts rendering the catalog immediately', asyn
   let opened = false;
   h.elements.set('sgs-syn-float-modal', {
     classList: { add: () => { opened = true; } },
-    querySelector: () => results,
+    querySelector: selector => selector === '.sgs-syn-workspace' ? null : results,
   });
   h.run('openFloatPanel()');
   await flush();
@@ -273,7 +273,7 @@ test('the built script boots, remains idle without a requested catalog, and runs
   await flush();
   h.timers.advance(7000);
   const diagnostics = context.window.__SGS_SYN_DIAG__();
-  assert.equal(diagnostics.version, '1.3.3');
+  assert.equal(diagnostics.version, '1.4.0');
   assert.equal(diagnostics.sound.loading, false);
   assert.equal(diagnostics.sound.error, '');
   const taskCount = h.timers.tasks.size;

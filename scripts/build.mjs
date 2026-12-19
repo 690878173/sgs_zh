@@ -13,6 +13,7 @@ export const sources = [
   'entry-dot.js',
   'runtime.js',
   'sound-catalog.js',
+  'sound-library.js',
   'sound-search.js',
   'sound-player.js',
   'shot-sounds.js',
@@ -20,6 +21,8 @@ export const sources = [
   'sound-send.js',
   'sound-modal.js',
   'panel.js',
+  'workspace.js',
+  'workspace-styles.js',
   'hotkeys.js',
   'bootstrap.js',
 ];

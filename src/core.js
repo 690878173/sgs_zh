@@ -1,4 +1,4 @@
-const VERSION = '1.3.3';
+const VERSION = '1.4.0';
 const AUTHOR = 'Tihaon7050030';
 const STORE_KEY = 'sgs-synthesize:settings:v2';
 const CSS_ID = 'sgs-syn-css';
